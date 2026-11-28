@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>贪吃蛇 · Snake</title>
+<style>
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    min-height: 100%;
+  }
+
+  body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: radial-gradient(circle at 50% 0%, #1e293b 0%, #0b1120 70%);
+    color: #e2e8f0;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    overflow: hidden;
+  }
+
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    align-items: center;
+  }
+
+  .topbar {
+    width: min(92vw, 400px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 19px;
+    letter-spacing: 2px;
+    font-weight: 700;
+  }
+
+  .scores {
+    display: flex;
+    gap: 14px;
+    font-size: 13px;
+    color: #94a3b8;
+  }
+
+  .scores b {
+    color: #4ade80;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stage {
+    position: relative;
+    width: min(92vw, 400px);
+    aspect-ratio: 1 / 1;
+    border-radius: 18px;
+    overflow: hidden;
+    background: #0f172a;
+    touch-action: none;
+    box-shadow:
+      0 22px 50px rgba(0, 0, 0, .55),
+      0 0 0 1px rgba(148, 163, 184, .16),
+      0 0 60px rgba(34, 197, 94, .10);
+  }
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .hint {
+    font-size: 12px;
+    color: #64748b;
+    letter-spacing: .5px;
+    text-align: center;
+  }
+
+  .controls {
+    display: grid;
+    grid-template-columns: repeat(3, 58px);
+    grid-template-rows: repeat(2, 52px);
+    gap: 8px;
+    justify-content: center;
+  }
+
+  .controls button {
+    border: 1px solid rgba(148, 163, 184, .22);
+    background: rgba(30, 41, 59, .85);
+    color: #cbd5e1;
+    border-radius: 12px;
+    font-size: 17px;
+    cursor: pointer;
+    touch-action: none;
+    transition: background .12s ease, transform .06s ease;
+  }
+
+  .controls button:active {
+    background: rgba(74, 222, 128, .25);
+    transform: scale(.94);
+  }
+
+  .controls button[data-dir="up"]    { grid-area: 1 / 2; }
+  .controls button[data-dir="left"]  { grid-area: 2 / 1; }
+  .controls button[data-dir="down"]  { grid-area: 2 / 2; }
+  .controls button[data-dir="right"] { grid-area: 2 / 3; }
+
+  @media (max-height: 700px) {
+    .controls { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div class="topbar">
+    <h1>🐍 贪吃蛇</h1>
+    <div class="scores">
+      <span>得分 <b id="score">0</b></span>
+      <span>最高 <b id="best">0</b></span>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <canvas id="game"></canvas>
+  </div>
+
+  <div class="hint">方向键 / WASD 移动 · 空格 暂停 · 手机可滑动屏幕</div>
+
+  <div class="controls">
+    <button data-dir="up"    aria-label="上">▲</button>
+    <button data-dir="left"  aria-label="左">◀</button>
+    <button data-dir="down"  aria-label="下">▼</button>
+    <button data-dir="right" aria-label="右">▶</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- 基础配置 ---------- */
+  const COLS = 20, ROWS = 20, CELL = 20;
+  const W = COLS * CELL, H = ROWS * CELL;
+  const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const stage = document.getElementById('stage');
+
+  // 高清屏适配
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const COLORS = {
+    bg: '#0f172a',
+    grid: 'rgba(148,163,184,0.07)',
+    head: '#86efac',
+    food: '#ef4444'
+  };
+
+  const KEY_MAP = {
+    ArrowUp:    { x: 0,  y: -1 },
+    ArrowDown:  { x: 0,  y: 1  },
+    ArrowLeft:  { x: -1, y: 0  },
+    ArrowRight: { x: 1,  y: 0  },
+    w: { x: 0,  y: -1 },
+    s: { x: 0,  y: 1  },
+    a: { x: -1, y: 0  },
+    d: { x: 1,  y: 0  }
+  };
+
+  /* ---------- 游戏状态 ---------- */
+  let snake, dir, queue, food;
+  let score, best, state, stepMs, acc, lastTime;
+
+  best = parseInt(localStorage.getItem('snake-best') || '0', 10) || 0;
+  bestEl.textContent = best;
+
+  /* ---------- 工具函数 ---------- */
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  /* ---------- 初始化 / 重置 ---------- */
+  function reset() {
+    snake = [{ x: 9, y: 10 }, { x: 8, y: 10 }, { x: 7, y: 10 }];
+    dir = { x: 1, y: 0 };
+    queue = [];
+    score = 0;
+    stepMs = 140;
+    acc = 0;
+    lastTime = 0;
+    state = 'running';
+    scoreEl.textContent = '0';
+    placeFood();
+    draw();
+  }
+
+  function placeFood() {
+    const free = [];
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        let occupied = false;
+        for (let i = 0; i < snake.length; i++) {
+          if (snake[i].x === x && snake[i].y === y) { occupied = true; break; }
+        }
+        if (!occupied) free.push({ x: x, y: y });
+      }
+    }
+    food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+  }
+
+  /* ---------- 输入 ---------- */
+  function pushDir(nd) {
+    if (state !== 'running') return;
+    const lastDir = queue.length ? queue[queue.length - 1] : dir;
+    // 不允许 180° 掉头
+    if (nd.x === -lastDir.x && nd.y === -lastDir.y) return;
+    // 同方向不重复入队
+    if (nd.x === lastDir.x && nd.y === lastDir.y) return;
+    if (queue.length >= 2) return;
+    queue.push(nd);
+  }
+
+  function togglePause() {
+    if (state === 'running') {
+      state = 'paused';
+    } else if (state === 'paused') {
+      state = 'running';
+      lastTime = 0;
+    } else if (state === 'over') {
+      reset();
+    }
+  }
+
+  window.addEventListener('keydown', function (e) {
+    const k = e.key;
+
+    if (k === ' ' || e.code === 'Space') {
+      e.preventDefault();
+      togglePause();
+      return;
+    }
+    if (k === 'Enter') {
+      if (state === 'over') reset();
+      return;
+    }
+
+    const d = KEY_MAP[k] || KEY_MAP[k.toLowerCase()];
+    if (d) {
+      e.preventDefault();
+      pushDir(d);
+    }
+  });
+
+  // 屏幕方向按钮
+  const BTN_DIR = {
+    up:    { x: 0,  y: -1 },
+    down:  { x: 0,  y: 1  },
+    left:  { x: -1, y: 0  },
+    right: { x: 1,  y: 0  }
+  };
+
+  document.querySelectorAll('[data-dir]').forEach(function (btn) {
+    btn.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      pushDir(BTN_DIR[btn.dataset.dir]);
+    });
+  });
+
+  // 触摸滑动
+  let touchStart = null;
+
+  stage.addEventListener('touchstart', function (e) {
+    const t = e.touches[0];
+    touchStart = { x: t.clientX, y: t.clientY };
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', function (e) {
+    e.preventDefault();
+  }, { passive: false });
+
+  stage.addEventListener('touchend', function (e) {
+    if (!touchStart) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStart.x;
+    const dy = t.clientY - touchStart.y;
+    touchStart = null;
+
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+
+    if (Math.max(ax, ay) < 24) {          // 轻点
+      if (state === 'over') reset();
+      else if (state === 'paused') togglePause();
+      return;
+    }
+    if (ax > ay) pushDir({ x: dx > 0 ? 1 : -1, y: 0 });
+    else pushDir({ x: 0, y: dy > 0 ? 1 : -1 });
+  }, { passive: true });
+
+  // 鼠标点击画布：重新开始 / 继续
+  canvas.addEventListener('click', function () {
+    if (state === 'over') reset();
+    else if (state === 'paused') togglePause();
+  });
+
+  // 切走窗口时自动暂停
+  window.addEventListener('blur', function () {
+    if (state === 'running') state = 'paused';
+  });
+
+  /* ---------- 核心逻辑 ---------- */
+  function gameOver() {
+    state = 'over';
+    if (score > best) {
+      best = score;
+      bestEl.textContent = best;
+      localStorage.setItem('snake-best', String(best));
+    }
+  }
+
+  function step() {
+    // 取出缓冲方向
+    if (queue.length) {
+      const nd = queue.shift();
+      if (!(nd.x === -dir.x && nd.y === -dir.y)) dir = nd;
+    }
+
+    const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+
+    // 撞墙
+    if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS) {
+      gameOver();
+      return;
+    }
+
+    const willEat = food && head.x === food.x && head.y === food.y;
+
+    // 撞自己（不吃食物时尾巴会移开，所以尾格安全）
+    const limit = willEat ? snake.length : snake.length - 1;
+    for (let i = 0; i < limit; i++) {
+      if (snake[i].x === head.x && snake[i].y === head.y) {
+        gameOver();
+        return;
+      }
+    }
+
+    snake.unshift(head);
+
+    if (willEat) {
+      score += 10;
+      scoreEl.textContent = score;
+      if (score > best) {
+        best = score;
+        bestEl.textContent = best;
+        localStorage.setItem('snake-best', String(best));
+      }
+      if (stepMs > 70) stepMs -= 4;   // 越吃越快
+      placeFood();
+    } else {
+      snake.pop();
+    }
+  }
+
+  /* ---------- 绘制 ---------- */
+  function drawEyes() {
+    const h = snake[0];
+    const cx = h.x * CELL + CELL / 2;
+    const cy = h.y * CELL + CELL / 2;
+    const px = -dir.y, py = dir.x;          // 垂直方向
+    const off = CELL * 0.19;                 // 眼睛左右偏移
+    const fwd = CELL * 0.13;                 // 眼睛向前偏移
+    const r = CELL * 0.115;
+
+    ctx.fillStyle = '#0b1120';
+    for (let s = 1; s >= -1; s -= 2) {
+      ctx.beginPath();
+      ctx.arc(cx + dir.x * fwd + px * off * s,
+              cy + dir.y * fwd + py * off * s, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function draw() {
+    // 背景
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // 网格
+    ctx.beginPath();
+    ctx.strokeStyle = COLORS.grid;
+    ctx.lineWidth = 1;
+    for (let i = 1; i < COLS; i++) {
+      const x = i * CELL + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+    }
+    for (let j = 1; j < ROWS; j++) {
+      const y = j * CELL + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+    }
+    ctx.stroke();
+
+    // 食物
+    if (food) {
+      const cx = food.x * CELL + CELL / 2;
+      const cy = food.y * CELL + CELL / 2;
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(239,68,68,0.9)';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = COLORS.food;
+      ctx.beginPath();
+      ctx.arc(cx, cy, CELL * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.beginPath();
+      ctx.arc(cx - CELL * 0.10, cy - CELL * 0.11, CELL * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 蛇身（从尾画到头，保证头部在最上层）
+    for (let i = snake.length - 1; i >= 0; i--) {
+      const s = snake[i];
+      const x = s.x * CELL;
+      const y = s.y * CELL;
+
+      if (i === 0) {
+        ctx.fillStyle = COLORS.head;
+        roundRect(x + 1, y + 1, CELL - 2, CELL - 2, 7);
+      } else {
+        const p = i / Math.max(snake.length - 1, 1);
+        ctx.fillStyle = 'hsl(142, 62%, ' + (46 - p * 14).toFixed(1) + '%)';
+        roundRect(x + 1.5, y + 1.5, CELL - 3, CELL - 3, 5);
+      }
+      ctx.fill();
+    }
+
+    drawEyes();
+
+    // 遮罩文字
+    if (state === 'paused' || state === 'over') {
+      ctx.fillStyle = 'rgba(2,6,23,0.72)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (state === 'over') {
+        ctx.fillStyle = '#f87171';
+        ctx.font = 'bold 30px ' + FONT;
+        ctx.fillText('游戏结束', W / 2, H / 2 - 44);
+
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = 'bold 20px ' + FONT;
+        ctx.fillText('得分 ' + score, W / 2, H / 2 + 4);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '15px ' + FONT;
+        ctx.fillText('按空格或点击重新开始', W / 2, H / 2 + 48);
+      } else {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = 'bold 26px ' + FONT;
+        ctx.fillText('已暂停', W / 2, H / 2 - 16);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '15px ' + FONT;
+        ctx.fillText('按空格继续', W / 2, H / 2 + 26);
+      }
+
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  /* ---------- 主循环 ---------- */
+  function loop(t) {
+    requestAnimationFrame(loop);
+
+    if (state === 'running') {
+      if (!lastTime) lastTime = t;
+      let dt = t - lastTime;
+      lastTime = t;
+      if (dt > 200) dt = 200;   // 防止切后台回来后一次走太多步
+
+      acc += dt;
+      let guard = 0;
+      while (acc >= stepMs && guard++ < 5) {
+        acc -= stepMs;
+        step();
+        if (state !== 'running') { acc = 0; break; }
+      }
+    } else {
+      lastTime = t;
+    }
+
+    draw();
+  }
+
+  /* ---------- 启动 ---------- */
+  reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
